@@ -31,7 +31,7 @@
   let handedEsk = null;
   (function takeEsk() {
     const h = window.location.hash;
-    const m = /(?:^#|&)esk=([0-9a-f]{64}\.[0-9a-f]{96})$/i.exec(h);
+    const m = /(?:^#|&)esk=(v2\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{1451}\.[A-Za-z0-9_-]{64}|[0-9a-f]{64}\.[0-9a-f]{96})$/i.exec(h);
     if (!m) return;
     handedEsk = m[1];
     const rest = h.slice(0, m.index);
@@ -497,7 +497,7 @@
     const n = net();
     const epk = n ? n.newEpk() : null;
     if (epk && await kvPut('ft:epk', epk.priv)) {
-      url = `${viso}${sep}connect=v1&challenge=${epk.pub}&return=${back}&base=${encodeURIComponent(canonicalBase())}&key=v1&epk=${epk.pub}`;
+      url = `${viso}${sep}connect=v1&challenge=${epk.pub}&return=${back}&base=${encodeURIComponent(canonicalBase())}&key=v1&epk=${epk.pub}${epk.kek ? `&kek=${epk.kek}` : ''}`;
     } else {
       const challenge = hex(crypto.getRandomValues(new Uint8Array(16)));
       store.set('freetree_challenge', challenge);

@@ -2,17 +2,31 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
-import { hex, unhex, newEpk, openEsk, sealKey } from '../src/store/seal.js';
+import { hex, unhex, toB64u, fromB64u, newEpk, openEsk, sealKey, sealKeyV2 } from '../src/store/seal.js';
+import { ml_kem768 } from '../src/store/ml-kem768.js';
 import { connectMessage, checkCert, signTree, pickTree, paramsHex, treeLog } from '../src/store/entry.js';
 
 const APP_PATH = '/v1/contract/web/4SC5QCzLzKWH9BSFFybivTynfBRkPw3PtXwegjXbPm8x/';
 const BASE = `http://127.0.0.1:7509${APP_PATH}`;
 const fill = (n) => new Uint8Array(32).fill(n);
 
-test('seal: HKDF known answer from the Viso docs', async () => {
+test('seal: HKDF known answers (v1 and v2) from the Viso docs', async () => {
   const k = await sealKey(fill(1), fill(2), fill(3));
   assert.equal(hex(new Uint8Array(await crypto.subtle.exportKey('raw', k))), '19d4be8a0f28c60650e355bd8db0549ca0db302e5330c0c7353725981de879d2');
+  const k2 = await sealKeyV2(fill(1), fill(2), fill(3), fill(4), fill(5));
+  assert.equal(hex(new Uint8Array(await crypto.subtle.exportKey('raw', k2))), 'ceedadca3476ce5c1f6081e626c1bc49a26ca3cc74a86aacc13ab969a12f775e');
 });
+
+async function visoSealV2(secret, clientEpk, clientKekB64u, challenge) {
+  const vPriv = x25519.utils.randomSecretKey(), vEpk = x25519.getPublicKey(vPriv);
+  const kek = fromB64u(clientKekB64u);
+  const { cipherText: kemCt, sharedSecret: ssPq } = ml_kem768.encapsulate(kek);
+  const kemCtHash = new Uint8Array(await crypto.subtle.digest('SHA-256', kemCt));
+  const kekHash = hex(new Uint8Array(await crypto.subtle.digest('SHA-256', kek)));
+  const key = await sealKeyV2(x25519.getSharedSecret(vPriv, clientEpk), ssPq, vEpk, clientEpk, kemCtHash);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: new Uint8Array(12), additionalData: new TextEncoder().encode(`${challenge}|${kekHash}`) }, key, secret));
+  return `v2.${toB64u(vEpk)}.${toB64u(kemCt)}.${toB64u(ct)}`;
+}
 
 // What Viso does (ui/src/actions.rs seal_app_secret): ephemeral-static ECDH, same HKDF, zero nonce, challenge as AAD.
 async function visoSeal(secret, clientEpk, challenge) {
@@ -30,6 +44,14 @@ test('seal: round trip, and it only opens for this sign-in', async () => {
   await assert.rejects(openEsk(esk, epk.priv, `wd1.${hex(ed25519.getPublicKey(secret))}.${'00'.repeat(32)}`), /different request/);
   await assert.rejects(openEsk(esk, newEpk().priv, challenge), /different request/);                  // not our key
   await assert.rejects(openEsk('zz', epk.priv, challenge), /malformed/);
+
+  const esk2 = await visoSealV2(secret, unhex(epk.pub), epk.kek, challenge);
+  assert.equal(await openEsk(esk2, epk.priv, challenge), hex(secret));
+  await assert.rejects(openEsk(esk2, epk.priv, challenge.replace('wd1', 'wd2')));
+  await assert.rejects(openEsk(esk2, newEpk().priv, challenge), /different request/);
+  const parts = esk2.split('.');
+  parts[2] = (parts[2][0] === 'A' ? 'B' : 'A') + parts[2].slice(1);
+  await assert.rejects(openEsk(parts.join('.'), epk.priv, challenge));
 });
 
 function setup() {
